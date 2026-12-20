@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Aurora – Musica in streaming</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0b1e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><span class="logo">◐</span> Aurora</div>
+    <nav class="nav" id="nav" aria-label="Navigazione principale">
+      <button data-go="home" class="on"><i>⌂</i><span>Home</span></button>
+      <button data-go="search"><i>⌕</i><span>Cerca</span></button>
+      <button data-go="library"><i>♥</i><span>Preferiti</span></button>
+      <button data-go="downloads"><i>⬇</i><span>Scaricati</span></button>
+    </nav>
+  </aside>
+
+  <div class="content">
+    <header class="top">
+      <button id="btnBack" class="icon" aria-label="Indietro" hidden>←</button>
+      <h1 id="viewTitle">Home</h1>
+      <button id="btnSettings" class="icon" aria-label="Impostazioni">⚙</button>
+    </header>
+    <main id="main"></main>
+  </div>
+</div>
+
+<footer class="player" id="player" hidden>
+  <div class="now">
+    <img id="cover" alt="" width="52" height="52">
+    <div class="meta">
+      <div id="title" class="title">—</div>
+      <div id="artist" class="artist">—</div>
+    </div>
+    <button id="btnFav" class="icon" aria-label="Preferito">♡</button>
+    <button id="btnDl" class="icon" aria-label="Scarica per offline" title="Scarica per ascoltare offline">⬇</button>
+    <button id="btnQueue" class="icon" aria-label="Coda" title="Coda di riproduzione">☰</button>
+  </div>
+  <div class="center">
+    <div class="controls">
+      <button id="btnShuffle" class="icon" aria-label="Casuale">⤮</button>
+      <button id="btnPrev" class="icon" aria-label="Precedente">⏮</button>
+      <button id="btnPlay" class="play" aria-label="Play/Pausa">▶</button>
+      <button id="btnNext" class="icon" aria-label="Successivo">⏭</button>
+      <button id="btnRepeat" class="icon" aria-label="Ripeti">⟲</button>
+    </div>
+    <div class="seek">
+      <span id="tCur">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Posizione">
+      <span id="tDur">0:00</span>
+    </div>
+  </div>
+  <div class="vol">
+    <span>🔊</span>
+    <input id="vol" type="range" min="0" max="100" value="80" aria-label="Volume">
+  </div>
+</footer>
+
+<dialog id="dlgSettings">
+  <form method="dialog">
+    <h2>Impostazioni</h2>
+    <label>Jamendo Client ID
+      <input id="jamKey" type="text" placeholder="Incolla qui il tuo client_id" autocomplete="off">
+    </label>
+    <p class="hint">Gratis su <b>developer.jamendo.com</b> (crea un'app e copia il Client ID). Serve solo per Jamendo; Internet Archive e Audius funzionano subito.</p>
+    <menu>
+      <button id="btnSaveSettings" value="ok">Salva</button>
+      <button value="cancel">Chiudi</button>
+    </menu>
+  </form>
+</dialog>
+
+<div id="installBar" hidden>
+  <span>Installa Aurora come app</span>
+  <button id="btnInstall">Installa</button>
+  <button id="btnInstallClose" aria-label="Chiudi">✕</button>
+</div>
+
+<audio id="audio" preload="none"></audio>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+AURORA - musica in streaming (app installabile / PWA)
+
+AVVIO SENZA TERMINALE
+- Windows: doppio clic su "Avvia Aurora.bat" (serve Python installato).
+- Mac: doppio clic su "Avvia Aurora.command".
+- Una volta installata l'app (pulsante "Installa" in Chrome/Edge), la apri dall'icona come un normale programma:
+  l'interfaccia e' in cache, quindi parte anche a server spento. Lo streaming richiede Internet.
+- Per aggiornare l'app a una nuova versione, avvia di nuovo il server una volta e riapri l'app.
+
+INSTALLARE SUL TELEFONO
+Serve un indirizzo HTTPS: trascina la cartella su app.netlify.com/drop (gratis, nessun terminale)
+oppure usa GitHub Pages / Cloudflare Pages. Poi apri il link dal telefono -> "Installa app".
+
+SORGENTI
+- Internet Archive e Audius: funzionano subito, nessuna chiave. Audius e' solo streaming.
+- Jamendo: crea un'app gratis su developer.jamendo.com, copia il Client ID e incollalo in Impostazioni (ingranaggio).
+
+OFFLINE
+Tocca la freccia-giu accanto a un brano (Internet Archive o Jamendo): finisce in "Scaricati" e funziona senza connessione.
+I brani sono salvati nel browser: se cancelli i dati del sito, spariscono.
+
+Solo musica con licenza libera. Non include cataloghi commerciali come Spotify o YouTube.
