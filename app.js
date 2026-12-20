@@ -21,7 +21,9 @@ const state = {
   view: null,
   settings: { audius: true, archive: true, jamendo: true, onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
 };
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.2.1';
+/* un brano è scaricabile solo se la fonte lo consente: Internet Archive sì, Jamendo solo se lo permette il brano, Audius mai */
+const canDl = (t) => t.src === 'archive' || (t.src === 'jamendo' && t.downloadable === true);
 const saveSettings = () => store.set('settings', state.settings);
 function enabledSources() {
   const s = state.settings, out = [];
@@ -97,12 +99,12 @@ function flash(msg, err) {
 }
 
 async function downloadTrack(t) {
-  if (t.src === 'audius') return flash('Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive e Jamendo si possono scaricare.', true);
+  if (!canDl(t)) return flash(t.src === 'audius' ? 'Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive si possono scaricare.' : 'L\'artista non permette il download di questo brano: si può solo ascoltare in streaming.', true);
   if (state.progress.has(t.id)) return;
   state.progress.set(t.id, 0); syncMarks();
   try { navigator.storage?.persist?.(); } catch {}
   try {
-    const r = await fetch(t.url);
+    const r = await fetch(t.dlUrl || t.url);
     if (!r.ok) throw new Error('Download non riuscito (' + r.status + ')');
     const total = +r.headers.get('content-length') || 0;
     const reader = r.body.getReader();
@@ -138,7 +140,7 @@ function toggleFav(t) {
   store.set('favs', state.favs); syncMarks();
   if (state.view?.type === 'library') show(state.view);
 }
-const stripTrack = (t) => ({ kind: 'track', src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, duration: t.duration });
+const stripTrack = (t) => ({ kind: 'track', src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, dlUrl: t.dlUrl, downloadable: t.downloadable, duration: t.duration });
 
 /* ---------- sorgenti ---------- */
 const sources = {
@@ -176,6 +178,7 @@ const sources = {
     return (data.results || []).map((t) => ({
       kind: 'track', src: 'jamendo', id: 'j' + t.id, title: t.name, artist: t.artist_name,
       album: t.album_name, cover: t.image || t.album_image, url: t.audio, duration: t.duration,
+      downloadable: t.audiodownload_allowed === true, dlUrl: t.audiodownload_allowed === true ? t.audiodownload : undefined,
     }));
   },
   async audius(query) {
@@ -243,9 +246,10 @@ function rowEl(it, list) {
     const f = el('button', 'mini fav'); f.setAttribute('aria-label', 'Preferito');
     f.onclick = (e) => { e.stopPropagation(); toggleFav(it); };
     li.append(f);
-    const d = el('button', 'mini dl' + (it.src === 'audius' ? ' na' : ''));
-    d.setAttribute('aria-label', it.src === 'audius' ? 'Download non disponibile (solo streaming)' : 'Scarica per offline');
-    d.title = it.src === 'audius' ? 'Solo streaming: non scaricabile' : 'Scarica per ascoltare offline';
+    const ok = canDl(it) || state.dlIds.has(it.id);
+    const d = el('button', 'mini dl' + (ok ? '' : ' na'));
+    d.setAttribute('aria-label', ok ? 'Scarica per offline' : 'Download non disponibile (solo streaming)');
+    d.title = ok ? 'Scarica per ascoltare offline' : 'Solo streaming: non scaricabile';
     d.textContent = '⬇';
     d.onclick = (e) => { e.stopPropagation(); toggleDl(it); };
     li.append(d);
@@ -394,7 +398,7 @@ function renderTrackList(items, emptyMsg) {
   main.append(playHeader(items), listEl(items));
 }
 function renderLibrary() { renderTrackList(state.favs, 'Non hai ancora preferiti: tocca ♡ accanto a un brano.'); }
-function renderDownloads() { renderTrackList(state.downloads, 'Nessun brano scaricato. Tocca ⬇ accanto a un brano di Internet Archive o Jamendo.'); }
+function renderDownloads() { renderTrackList(state.downloads, 'Nessun brano scaricato. Tocca ⬇ accanto a un brano scaricabile (Internet Archive, e Jamendo se l\'artista lo permette).'); }
 function renderQueue() { renderTrackList(state.queue, 'La coda è vuota: avvia un brano per riempirla.'); }
 
 
@@ -417,7 +421,7 @@ function renderSettings() {
   /* fonti */
   const f = sec('Fonti musicali', 'Scegli da dove cercare la musica.');
   toggle(f, 'Internet Archive', 'Scaricabile offline. Nessuna chiave richiesta.', 'archive');
-  toggle(f, 'Jamendo', 'Scaricabile offline. Serve il Client ID (qui sotto).', 'jamendo');
+  toggle(f, 'Jamendo', 'Scaricabile offline solo se l\'artista lo permette. Serve il Client ID (qui sotto).', 'jamendo');
   toggle(f, 'Audius', 'Solo streaming: non si può scaricare. Nessuna chiave richiesta.', 'audius');
   toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius da Home e ricerca.', 'onlyDownloadable');
 
@@ -562,8 +566,9 @@ function syncMarks() {
     const fav = state.favs.some((x) => x.id === cur.id), dl = state.dlIds.has(cur.id), p = state.progress.get(cur.id);
     $('#btnFav').textContent = fav ? '♥' : '♡'; $('#btnFav').classList.toggle('on', fav);
     $('#btnDl').textContent = p != null ? p + '%' : dl ? '✔' : '⬇'; $('#btnDl').classList.toggle('on', dl);
-    $('#btnDl').classList.toggle('na', cur.src === 'audius');
-    if (cur.src === 'audius') $('#btnDl').textContent = '⬇';
+    const nodl = !canDl(cur) && !dl;
+    $('#btnDl').classList.toggle('na', nodl);
+    if (nodl) $('#btnDl').textContent = '⬇';
   }
   $('#btnShuffle').classList.toggle('on', state.shuffle);
 }
