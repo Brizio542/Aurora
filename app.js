@@ -1,7 +1,7 @@
 'use strict';
 /* Aurora – player di musica in streaming (PWA).
-   Sorgenti: Internet Archive (nessuna chiave), Audius (nessuna chiave), Jamendo (client_id gratuito).
-   Offline: i brani di Internet Archive e Jamendo si salvano nel browser (IndexedDB). */
+   Fonti: Internet Archive, Audius, Jamendo (client_id gratuito), anteprime iTunes, YouTube (chiave gratuita).
+   Offline: i brani scaricabili (Internet Archive, Jamendo se consentito) si salvano nel browser (IndexedDB). */
 
 const $ = (s) => document.querySelector(s);
 const audio = $('#audio');
@@ -15,15 +15,14 @@ const state = {
   queue: [], index: -1, shuffle: false, repeat: 0, // repeat: 0 off, 1 coda, 2 brano
   favs: store.get('favs', []),
   recents: store.get('recents', []),
+  searches: store.get('searches', []),
   jamKey: store.get('jamKey', ''),
-  searchSrc: store.get('searchSrc', 'all'),
+  ytKey: store.get('ytKey', ''),
   downloads: [], dlIds: new Set(), progress: new Map(),
   view: null,
-  settings: { audius: true, archive: true, archive78: true, jamendo: true, itunes: true, fullService: 'spotify', onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
+  settings: { audius: true, archive: true, archive78: true, jamendo: true, itunes: true, youtube: true, fullService: 'spotify', onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
 };
-const APP_VERSION = '1.3';
-/* un brano è scaricabile solo se la fonte lo consente: Internet Archive sì, Jamendo solo se lo permette il brano, Audius mai */
-const canDl = (t) => t.src === 'archive' || (t.src === 'jamendo' && t.downloadable === true);
+const APP_VERSION = '1.4';
 const saveSettings = () => store.set('settings', state.settings);
 function enabledSources() {
   const s = state.settings, out = [];
@@ -32,30 +31,41 @@ function enabledSources() {
   if (s.archive) out.push('archive');
   if (s.archive78) out.push('archive78');
   if (s.itunes && !s.onlyDownloadable) out.push('itunes');
+  if (s.youtube && state.ytKey && !s.onlyDownloadable) out.push('youtube');
   return out;
 }
+/* scaricabile: Internet Archive sì, Jamendo solo se lo permette il brano, gli altri mai */
+const canDl = (t) => t.src === 'archive' || (t.src === 'jamendo' && t.downloadable === true);
 const fmtBytes = (b) => (b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB');
 
 const GENRES = [
   ['Jazz', 'jazz', 265], ['Rock', 'rock', 350], ['Elettronica', 'electronic', 190], ['Classica', 'classical', 40],
   ['Pianoforte', 'piano', 285], ['Ambient', 'ambient', 160], ['Folk', 'folk', 25], ['Blues', 'blues', 215],
-  ['Hip hop', 'hip hop', 320], ['Lo-fi', 'lofi', 300],
+  ['Hip hop', 'hip hop', 320], ['Lo-fi', 'lofi', 300], ['Pop', 'pop', 330], ['Metal', 'metal', 0],
 ];
 
 /* ---------- utilità ---------- */
-const fmt = (s) => {
-  if (!isFinite(s) || s <= 0) return '';
-  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-};
-const fmtT = (s) => (fmt(s) || '0:00');
+const fmt = (s) => (!isFinite(s) || s <= 0 ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
+const fmtT = (s) => fmt(s) || '0:00';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const decodeHtml = (s) => { const t = document.createElement('textarea'); t.innerHTML = s; return t.value; };
 const placeholder = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#2d2457"/><text x="32" y="42" font-size="30" text-anchor="middle" fill="#8b5cf6">♪</text></svg>');
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const fixImg = (img) => { img.onerror = () => { img.onerror = null; img.src = placeholder; }; return img; };
 async function getJSON(url) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error('Errore di rete (' + r.status + ')');
+  if (!r.ok) {
+    let msg = 'Errore di rete (' + r.status + ')';
+    try { const j = await r.json(); if (j?.error?.message) msg = j.error.message; } catch {}
+    throw new Error(msg);
+  }
   return r.json();
+}
+function flash(msg, err) {
+  let t = $('#toast');
+  if (!t) { t = el('div'); t.id = 'toast'; t.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--player-h) + var(--nav-h) + 14px);z-index:40;padding:10px 16px;border-radius:12px;background:#000d;max-width:90vw;font-size:14px'; document.body.appendChild(t); }
+  t.textContent = msg; t.style.color = err ? '#f9a8d4' : '#fff'; t.hidden = false;
+  clearTimeout(flash._t); flash._t = setTimeout(() => { t.hidden = true; }, 4000);
 }
 
 /* ---------- archivio offline (IndexedDB) ---------- */
@@ -84,24 +94,23 @@ const idb = {
   put(rec) { return this.tx('readwrite', (s) => s.put(rec)); },
   del(id) { return this.tx('readwrite', (s) => s.delete(id)); },
 };
-
 async function refreshDownloads() {
   try {
     const recs = await idb.all();
     state.downloads = recs.map((r) => r.meta);
     state.dlIds = new Set(recs.map((r) => r.id));
   } catch { state.downloads = []; state.dlIds = new Set(); }
+  renderSidebar();
 }
-
-function flash(msg, err) {
-  let t = $('#toast');
-  if (!t) { t = el('div'); t.id = 'toast'; t.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--player-h) + var(--nav-h) + 14px);z-index:40;padding:10px 16px;border-radius:12px;background:#000d;max-width:90vw;font-size:14px'; document.body.appendChild(t); }
-  t.textContent = msg; t.style.color = err ? '#f9a8d4' : '#fff'; t.hidden = false;
-  clearTimeout(flash._t); flash._t = setTimeout(() => { t.hidden = true; }, 3500);
-}
+const stripTrack = (t) => ({ kind: 'track', src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, dlUrl: t.dlUrl, downloadable: t.downloadable, link: t.link, videoId: t.videoId, duration: t.duration });
 
 async function downloadTrack(t) {
-  if (!canDl(t)) return flash(t.src === 'itunes' ? 'Questa è un\'anteprima di 30 secondi: non si può scaricare. Usa ↗ per ascoltare il brano intero sul tuo servizio.' : t.src === 'audius' ? 'Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive si possono scaricare.' : 'L\'artista non permette il download di questo brano: si può solo ascoltare in streaming.', true);
+  if (!canDl(t)) {
+    return flash(t.src === 'itunes' ? 'Questa è un\'anteprima di 30 secondi: non si può scaricare. Usa ↗ per ascoltare il brano intero sul tuo servizio.'
+      : t.src === 'audius' ? 'Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive si possono scaricare.'
+      : t.src === 'youtube' ? 'I video di YouTube si possono solo ascoltare in streaming.'
+      : 'L\'artista non permette il download di questo brano: si può solo ascoltare in streaming.', true);
+  }
   if (state.progress.has(t.id)) return;
   state.progress.set(t.id, 0); syncMarks();
   try { navigator.storage?.persist?.(); } catch {}
@@ -118,7 +127,7 @@ async function downloadTrack(t) {
       if (total) { state.progress.set(t.id, Math.min(99, Math.round((got / total) * 100))); syncMarks(); }
     }
     const blob = new Blob(chunks, { type: r.headers.get('content-type') || 'audio/mpeg' });
-    await idb.put({ id: t.id, meta: { ...t, offline: true }, blob });
+    await idb.put({ id: t.id, meta: { ...stripTrack(t), offline: true }, blob });
     await refreshDownloads();
     flash('Scaricato: ' + t.title);
   } catch (e) {
@@ -139,10 +148,9 @@ function toggleDl(t) {
 function toggleFav(t) {
   const i = state.favs.findIndex((f) => f.id === t.id);
   if (i >= 0) state.favs.splice(i, 1); else state.favs.push(stripTrack(t));
-  store.set('favs', state.favs); syncMarks();
+  store.set('favs', state.favs); syncMarks(); renderSidebar();
   if (state.view?.type === 'library') show(state.view);
 }
-const stripTrack = (t) => ({ kind: 'track', link: t.link, src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, dlUrl: t.dlUrl, downloadable: t.downloadable, duration: t.duration });
 
 /* ---------- sorgenti ---------- */
 const sources = {
@@ -164,7 +172,6 @@ const sources = {
   async archiveTracks(album) {
     const data = await getJSON('https://archive.org/metadata/' + encodeURIComponent(album.id));
     const mp3 = (data.files || []).filter((f) => /\.mp3$/i.test(f.name || ''));
-    // se esiste la versione "VBR MP3" usa solo quella: evita doppioni a bassa qualità
     const vbr = mp3.filter((f) => /VBR MP3/i.test(f.format || ''));
     const files = vbr.length ? vbr : mp3;
     const seen = new Set();
@@ -177,7 +184,7 @@ const sources = {
     }));
   },
   async jamendo(query) {
-    if (!state.jamKey) throw new Error('Per Jamendo inserisci il Client ID in ⚙ Impostazioni.');
+    if (!state.jamKey) throw new Error('Per Jamendo inserisci il Client ID in Impostazioni.');
     const p = new URLSearchParams({ client_id: state.jamKey, format: 'json', limit: '30', audioformat: 'mp32', imagesize: '200' });
     if (query.trim()) p.set('search', query.trim()); else p.set('order', 'popularity_week');
     const data = await getJSON('https://api.jamendo.com/v3.0/tracks/?' + p);
@@ -208,8 +215,20 @@ const sources = {
       url: `https://api.audius.co/v1/tracks/${t.id}/stream?app_name=aurora`, duration: t.duration,
     }));
   },
+  async youtube(query) {
+    if (!state.ytKey) throw new Error('Per YouTube inserisci la chiave API in Impostazioni.');
+    const q = query.trim();
+    if (!q) return [];
+    const p = new URLSearchParams({ part: 'snippet', type: 'video', videoCategoryId: '10', videoEmbeddable: 'true', maxResults: '20', q, key: state.ytKey });
+    const d = await getJSON('https://www.googleapis.com/youtube/v3/search?' + p);
+    return (d.items || []).filter((i) => i.id?.videoId).map((i) => ({
+      kind: 'track', src: 'youtube', id: 'y' + i.id.videoId, videoId: i.id.videoId,
+      title: decodeHtml(i.snippet.title), artist: decodeHtml(i.snippet.channelTitle),
+      cover: i.snippet.thumbnails?.medium?.url || i.snippet.thumbnails?.default?.url,
+    }));
+  },
 };
-const SRC_NAME = { archive: 'Internet Archive', archive78: 'Dischi d\'epoca', jamendo: 'Jamendo', audius: 'Audius', itunes: 'Anteprime 30s' };
+const SRC_NAME = { archive: 'Internet Archive', archive78: 'Dischi d\'epoca', jamendo: 'Jamendo', audius: 'Audius', itunes: 'Anteprime 30s', youtube: 'YouTube' };
 
 /* apre il brano intero sul servizio scelto nelle impostazioni */
 function openFull(t) {
@@ -228,13 +247,21 @@ function go(view, replace) {
 }
 window.addEventListener('popstate', (e) => show(e.state?.view || { type: 'home' }));
 $('#btnBack').onclick = () => history.back();
+const goHome = () => { if (state.view?.type === 'home') { show(state.view); } else go({ type: 'home' }); };
+$('#brand').onclick = goHome;
+$('#brandTop').onclick = goHome;
 document.querySelectorAll('#nav button').forEach((b) => {
   b.onclick = () => {
     const type = b.dataset.go;
-    if (state.view?.type === type && type !== 'search') { main.scrollIntoView(); window.scrollTo(0, 0); return; }
+    if (state.view?.type === type && type !== 'search') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     go({ type });
   };
 });
+/* ingranaggio: un clic apre le impostazioni, un secondo clic torna indietro */
+$('#btnSettings').onclick = () => {
+  if (state.view?.type === 'settings') { if (history.state?.depth > 0) history.back(); else go({ type: 'home' }, true); }
+  else go({ type: 'settings' });
+};
 
 const TITLES = { search: 'Cerca', library: 'Preferiti', downloads: 'Scaricati', queue: 'In coda', settings: 'Impostazioni' };
 function greeting() { const h = new Date().getHours(); return h < 6 ? 'Buonanotte' : h < 13 ? 'Buongiorno' : h < 19 ? 'Buon pomeriggio' : 'Buonasera'; }
@@ -243,9 +270,12 @@ function show(view) {
   state.view = view;
   const tab = ['home', 'search', 'library', 'downloads'].includes(view.type) ? view.type : null;
   document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.go === tab));
+  $('#btnSettings').classList.toggle('on', view.type === 'settings');
+  $('#btnSettings').title = view.type === 'settings' ? 'Chiudi le impostazioni' : 'Impostazioni';
   $('#viewTitle').textContent = view.type === 'home' ? greeting() : view.type === 'album' ? '' : TITLES[view.type] || '';
   $('#btnBack').hidden = !(history.state?.depth > 0);
   main.innerHTML = '';
+  main.style.animation = 'none'; void main.offsetWidth; main.style.animation = '';
   window.scrollTo(0, 0);
   ({ home: renderHome, search: renderSearch, library: renderLibrary, downloads: renderDownloads, queue: renderQueue, album: renderAlbum, settings: renderSettings }[view.type] || renderHome)(view);
   syncMarks();
@@ -257,6 +287,7 @@ function openItem(it, list) {
   const tracks = list.filter((x) => x.kind === 'track');
   playQueue(tracks, tracks.indexOf(it));
 }
+const eqEl = () => el('span', 'eq', '<i></i><i></i><i></i>');
 
 function rowEl(it, list) {
   const li = el('li', 'row'); li.dataset.id = it.id;
@@ -266,6 +297,8 @@ function rowEl(it, list) {
   if (it.kind === 'album') {
     li.append(el('span', 'badge', 'album'), el('span', 'chev', '›'));
   } else {
+    li.append(eqEl());
+    if (it.src === 'youtube') li.append(el('span', 'badge yt', 'YouTube'));
     li.append(el('span', 'd', fmt(it.duration)));
     if (it.src === 'itunes') {
       li.append(el('span', 'badge', '30s'));
@@ -291,22 +324,22 @@ function listEl(items) { const ul = el('ul', 'list'); items.forEach((it) => ul.a
 
 function cardEl(it, list) {
   const b = el('button', 'card'); b.dataset.id = it.id;
+  const cov = el('div', 'cov');
   const img = fixImg(el('img')); img.loading = 'lazy'; img.alt = ''; img.src = it.cover || placeholder;
-  b.append(img, el('b', null, esc(it.title)), el('span', null, esc(it.artist)));
+  cov.append(img, el('span', 'pbtn', it.kind === 'album' ? '›' : '▶'));
+  b.append(cov, el('b', null, esc(it.title)), el('span', 's', esc(it.artist)));
   b.onclick = () => openItem(it, list);
   return b;
 }
-
 function section(title) {
   const s = el('section', 'section');
   if (title) s.appendChild(el('h2', null, esc(title)));
   main.appendChild(s);
   return s;
 }
-
 async function shelf(title, loader, opts = {}) {
   const s = section(title);
-  const body = el('div', 'skeleton', 'Carico…'); s.appendChild(body);
+  const body = el('div', 'skeleton'); s.appendChild(body);
   try {
     const items = await loader();
     if (!items.length) { s.remove(); return; }
@@ -318,8 +351,7 @@ async function shelf(title, loader, opts = {}) {
     if (opts.quiet) s.remove(); else body.replaceWith(el('div', 'note err', esc(e.message || 'Non disponibile')));
   }
 }
-
-function playHeader(list, label) {
+function playHeader(list) {
   const a = el('div', 'actions');
   const p = el('button', 'btn primary', '▶ Riproduci'); p.onclick = () => list.length && playQueue(list, 0);
   const s = el('button', 'btn', '⤮ Casuale'); s.onclick = () => { if (!list.length) return; state.shuffle = true; syncMarks(); playQueue(list, Math.floor(Math.random() * list.length)); };
@@ -327,28 +359,75 @@ function playHeader(list, label) {
   return a;
 }
 
+/* ---------- barra laterale: la tua libreria ---------- */
+function renderSidebar() {
+  const lib = $('#lib');
+  if (!lib) return;
+  lib.innerHTML = '';
+  const mkRow = (t, list) => {
+    const b = el('button', 'lrow'); b.dataset.id = t.id;
+    const img = fixImg(el('img')); img.alt = ''; img.loading = 'lazy'; img.src = t.cover || placeholder;
+    b.append(img, el('div', null, `<b>${esc(t.title)}</b><span>${esc(t.artist)}</span>`));
+    b.onclick = () => playQueue(list, list.indexOf(t));
+    return b;
+  };
+  const favs = el('div', 'lsec'); favs.appendChild(el('h3', null, 'Preferiti'));
+  if (state.favs.length) {
+    state.favs.slice(-8).reverse().forEach((t) => favs.appendChild(mkRow(t, state.favs)));
+    if (state.favs.length > 8) { const m = el('button', 'lmore', 'Vedi tutti (' + state.favs.length + ')'); m.onclick = () => go({ type: 'library' }); favs.appendChild(m); }
+  } else favs.appendChild(el('div', 'lempty', '<b>♡</b>Tocca il cuore accanto a un brano: i tuoi preferiti compariranno qui.'));
+  lib.appendChild(favs);
+  if (state.downloads.length) {
+    const d = el('div', 'lsec'); d.appendChild(el('h3', null, 'Offline'));
+    const b = el('button', 'lrow'); b.append(el('div', null, `<b>⬇ ${state.downloads.length} brani scaricati</b><span>Ascoltabili senza connessione</span>`)); b.onclick = () => go({ type: 'downloads' });
+    d.appendChild(b); lib.appendChild(d);
+  }
+  if (state.recents.length) {
+    const r = el('div', 'lsec'); r.appendChild(el('h3', null, 'Ascoltati di recente'));
+    state.recents.slice(0, 6).forEach((t) => r.appendChild(mkRow(t, state.recents)));
+    lib.appendChild(r);
+  }
+  syncMarks();
+}
+
 /* ---------- viste ---------- */
 function renderHome() {
+  const hs = el('form', 'homesearch', '<input type="search" placeholder="Cosa vuoi ascoltare? Brani, artisti, generi…" autocomplete="off"><button type="submit">Cerca</button>');
+  hs.onsubmit = (e) => { e.preventDefault(); const q = hs.querySelector('input').value.trim(); go({ type: 'search', q, submit: !!q }); };
+  main.appendChild(hs);
+
+  const q = section('Accesso rapido');
+  const quick = el('div', 'quick'); q.appendChild(quick);
+  const qa = (cls, icon, label, fn) => { const b = el('button', 'qtile ' + cls, `<span class="qi">${icon}</span><span>${esc(label)}</span>`); b.onclick = fn; quick.appendChild(b); };
+  qa('fav', '♥', 'Preferiti' + (state.favs.length ? ' · ' + state.favs.length : ''), () => go({ type: 'library' }));
+  qa('dl', '⬇', 'Scaricati' + (state.downloads.length ? ' · ' + state.downloads.length : ''), () => go({ type: 'downloads' }));
+  state.recents.slice(0, 4).forEach((t) => {
+    const b = el('button', 'qtile'); b.dataset.id = t.id;
+    const img = fixImg(el('img')); img.alt = ''; img.src = t.cover || placeholder;
+    b.append(img, el('span', null, esc(t.title)));
+    b.onclick = () => playQueue(state.recents, state.recents.indexOf(t));
+    quick.appendChild(b);
+  });
+
   const g = section('Esplora per genere');
   const tiles = el('div', 'tiles');
-  GENRES.forEach(([label, q, h]) => {
+  GENRES.forEach(([label, gq, h]) => {
     const b = el('button', 'tile', esc(label)); b.style.setProperty('--h', h);
-    b.onclick = () => go({ type: 'search', q });
+    b.onclick = () => go({ type: 'search', q: gq, submit: true });
     tiles.appendChild(b);
   });
   g.appendChild(tiles);
 
-  if (state.recents.length) {
-    const s = section('Ascoltati di recente');
-    const c = el('div', 'cards');
-    state.recents.forEach((it) => c.appendChild(cardEl(it, state.recents)));
+  if (state.favs.length > 1) {
+    const s = section('I tuoi preferiti'); const c = el('div', 'cards');
+    state.favs.slice().reverse().slice(0, 20).forEach((it) => c.appendChild(cardEl(it, state.favs)));
     s.appendChild(c);
   }
   const on = enabledSources();
-  if (on.includes('audius')) shelf('In tendenza su Audius (solo streaming)', () => sources.audius(''), { quiet: true });
+  if (on.includes('audius')) shelf('In tendenza su Audius', () => sources.audius(''), { quiet: true });
   if (on.includes('jamendo')) {
     if (state.jamKey) shelf('Popolari su Jamendo', () => sources.jamendo(''), { quiet: true });
-    else { const s = section('Jamendo'); const n = el('div', 'note', 'Per vedere i brani di Jamendo serve un Client ID gratuito. '); const b = el('button', 'btn', 'Apri impostazioni'); b.onclick = () => go({ type: 'settings' }); s.append(n, b); }
+    else { const s = section('Jamendo'); const b = el('button', 'btn', 'Attiva Jamendo nelle impostazioni'); b.onclick = () => go({ type: 'settings' }); s.append(el('div', 'note', 'Serve un Client ID gratuito per vedere i brani di Jamendo.'), b); }
   }
   if (on.includes('archive')) {
     shelf('Jazz da Internet Archive', () => sources.archive('jazz'), { quiet: true });
@@ -359,53 +438,64 @@ function renderHome() {
 
 let searchToken = 0, searchTimer;
 function renderSearch(view) {
-  const bar = el('form', 'searchbar');
-  const input = el('input'); input.type = 'search'; input.placeholder = 'Brani, artisti, generi…'; input.value = view.q || ''; input.autocomplete = 'off';
-  bar.appendChild(input);
-  const pills = el('div', 'pills');
-  const avail = enabledSources();
-  if (state.searchSrc !== 'all' && !avail.includes(state.searchSrc)) state.searchSrc = 'all';
-  [['all', 'Tutto'], ...avail.map((k) => [k, SRC_NAME[k]])].forEach(([k, label]) => {
-    const b = el('button', k === state.searchSrc ? 'on' : '', label); b.type = 'button';
-    b.onclick = () => { state.searchSrc = k; store.set('searchSrc', k); pills.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); run(); };
-    pills.appendChild(b);
-  });
+  const bar = el('form', 'searchbar', '<input type="search" placeholder="Cerca su tutte le fonti: brani, artisti, generi…" autocomplete="off"><button type="submit">Cerca</button>');
+  const input = bar.querySelector('input'); input.value = view.q || '';
   const out = el('div');
-  main.append(bar, pills, out);
+  main.append(bar, out);
 
-  const run = async () => {
+  const remember = (q) => { state.searches = [q, ...state.searches.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8); store.set('searches', state.searches); };
+  const showEmpty = () => {
+    if (state.searches.length) {
+      const s = el('section', 'section'); s.appendChild(el('h2', null, 'Ricerche recenti'));
+      const c = el('div', 'chips');
+      state.searches.forEach((q) => { const b = el('button', 'chip', esc(q)); b.onclick = () => { input.value = q; run(true); }; c.appendChild(b); });
+      const clr = el('button', 'chip', 'Cancella'); clr.onclick = () => { state.searches = []; store.set('searches', []); run(); };
+      c.appendChild(clr); s.appendChild(c); out.appendChild(s);
+    }
+    const s = el('section', 'section'); s.appendChild(el('h2', null, 'Esplora tutto'));
+    const tiles = el('div', 'tiles');
+    GENRES.forEach(([label, gq, h]) => { const b = el('button', 'tile', esc(label)); b.style.setProperty('--h', h); b.onclick = () => { input.value = gq; run(true); }; tiles.appendChild(b); });
+    s.appendChild(tiles); out.appendChild(s);
+  };
+
+  const run = (submit) => {
     const q = input.value.trim();
     if (history.state) history.replaceState({ ...history.state, view: { type: 'search', q } }, '');
     state.view = { type: 'search', q };
     const mine = ++searchToken;
     out.innerHTML = '';
-    if (!q) {
-      const tiles = el('div', 'tiles');
-      GENRES.forEach(([label, gq, h]) => { const b = el('button', 'tile', esc(label)); b.style.setProperty('--h', h); b.onclick = () => { input.value = gq; run(); }; tiles.appendChild(b); });
-      out.append(el('h2', null, 'Esplora tutto'), tiles);
-      return;
-    }
-    out.appendChild(el('div', 'skeleton', 'Cerco…'));
-    const list = state.searchSrc === 'all' ? avail : [state.searchSrc];
-    if (!list.length) { out.innerHTML = ''; out.appendChild(el('div', 'empty', 'Nessuna fonte attiva: abilitane almeno una in Impostazioni.')); return; }
-    const results = await Promise.allSettled(list.map((s) => sources[s](q)));
-    if (mine !== searchToken) return;
-    out.innerHTML = '';
-    const tracks = [], albums = [], previews = [], notes = [];
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') r.value.forEach((x) => (x.kind === 'album' ? albums : x.src === 'itunes' ? previews : tracks).push(x));
-      else if (!(list[i] === 'jamendo' && !state.jamKey && state.searchSrc === 'all')) notes.push(`${SRC_NAME[list[i]]}: ${r.reason?.message || 'non disponibile'}`);
+    if (!q) { showEmpty(); return; }
+    if (submit) remember(q);
+    /* cerca sempre su tutte le fonti attive; YouTube solo con Invio per non consumare la quota gratuita */
+    const hasYt = enabledSources().includes('youtube');
+    const list = enabledSources().filter((s) => (s !== 'youtube' || submit) && !(s === 'jamendo' && !state.jamKey));
+    const b = { tracks: [], albums: [], yt: [], previews: [] }, notes = [];
+    let pending = list.length;
+    const draw = () => {
+      out.innerHTML = '';
+      const sec = (title, items, hint) => { if (!items.length) return; const s = el('section', 'section'); s.appendChild(el('h2', null, esc(title))); if (hint) s.appendChild(el('p', 'hint', esc(hint))); s.appendChild(listEl(items)); out.appendChild(s); };
+      sec('Brani', b.tracks);
+      sec('YouTube (solo streaming)', b.yt);
+      sec('Album e dischi (Internet Archive)', b.albums);
+      sec('Anteprime di 30 secondi', b.previews, 'Dal catalogo commerciale. Tocca ↗ per ascoltare il brano intero su ' + ({ spotify: 'Spotify', ytmusic: 'YouTube Music', apple: 'Apple Music' }[state.settings.fullService] || 'Spotify') + '.');
+      if (pending > 0) out.appendChild(el('div', 'skeleton thin'));
+      else if (!b.tracks.length && !b.yt.length && !b.albums.length && !b.previews.length) out.appendChild(el('div', 'empty', 'Nessun risultato per "' + esc(q) + '".'));
+      if (hasYt && !submit && pending === 0) out.appendChild(el('div', 'note', 'Premi Invio per cercare anche su YouTube.'));
+      notes.forEach((n) => out.appendChild(el('div', 'note err', esc(n))));
+      syncMarks();
+    };
+    draw();
+    list.forEach((s) => {
+      sources[s](q).then((r) => {
+        if (mine !== searchToken) return;
+        r.forEach((x) => (x.kind === 'album' ? b.albums : x.src === 'itunes' ? b.previews : x.src === 'youtube' ? b.yt : b.tracks).push(x));
+      }).catch((e) => { if (mine === searchToken) notes.push(`${SRC_NAME[s]}: ${e.message || 'non disponibile'}`); })
+        .finally(() => { if (mine !== searchToken) return; pending--; draw(); });
     });
-    if (tracks.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Brani'), listEl(tracks)); out.appendChild(s); }
-    if (albums.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Album (Internet Archive)'), listEl(albums)); out.appendChild(s); }
-    if (previews.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Anteprime di 30 secondi'), el('p', 'hint', 'Dal catalogo commerciale. Tocca ↗ per ascoltare il brano intero su ' + ({ spotify: 'Spotify', ytmusic: 'YouTube Music', apple: 'Apple Music' }[state.settings.fullService] || 'Spotify') + '.'), listEl(previews)); out.appendChild(s); }
-    if (!tracks.length && !albums.length && !previews.length) out.appendChild(el('div', 'empty', 'Nessun risultato.'));
-    notes.forEach((n) => out.appendChild(el('div', 'note err', esc(n))));
-    syncMarks();
   };
-  bar.onsubmit = (e) => { e.preventDefault(); clearTimeout(searchTimer); run(); };
-  input.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(run, 500); };
-  run();
+  bar.onsubmit = (e) => { e.preventDefault(); clearTimeout(searchTimer); run(true); };
+  input.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => run(false), 450); };
+  if (view.submit) run(true); else run(false);
   if (!view.q) input.focus();
 }
 
@@ -415,7 +505,7 @@ async function renderAlbum(view) {
   const img = fixImg(el('img')); img.alt = ''; img.src = a.cover || placeholder;
   hero.append(img, el('div', null, `<p>Album</p><h2>${esc(a.title)}</h2><p>${esc(a.artist)}</p>`));
   main.appendChild(hero);
-  const body = el('div', 'skeleton', 'Carico le tracce…'); main.appendChild(body);
+  const body = el('div', 'skeleton'); main.appendChild(body);
   try {
     const tracks = await sources.archiveTracks(a);
     if (state.view?.album !== a) return;
@@ -424,7 +514,6 @@ async function renderAlbum(view) {
     body.replaceWith(wrap); syncMarks();
   } catch (e) { body.replaceWith(el('div', 'note err', esc(e.message))); }
 }
-
 function renderTrackList(items, emptyMsg) {
   if (!items.length) return main.appendChild(el('div', 'empty', emptyMsg));
   main.append(playHeader(items), listEl(items));
@@ -432,7 +521,6 @@ function renderTrackList(items, emptyMsg) {
 function renderLibrary() { renderTrackList(state.favs, 'Non hai ancora preferiti: tocca ♡ accanto a un brano.'); }
 function renderDownloads() { renderTrackList(state.downloads, 'Nessun brano scaricato. Tocca ⬇ accanto a un brano scaricabile (Internet Archive, e Jamendo se l\'artista lo permette).'); }
 function renderQueue() { renderTrackList(state.queue, 'La coda è vuota: avvia un brano per riempirla.'); }
-
 
 /* ---------- impostazioni ---------- */
 function renderSettings() {
@@ -449,39 +537,43 @@ function renderSettings() {
     const b = el('button', 'btn' + (danger ? ' danger' : ''), esc(btnText)); b.onclick = () => fn(b, row); row.appendChild(b); s.appendChild(row);
     return row;
   };
+  const keyRow = (s, title, desc, getKey, setKey, testFn, ph) => {
+    const r = el('div', 'setrow col'); r.innerHTML = `<div><b>${esc(title)}</b><span>${esc(desc)}</span></div>`;
+    const inp = el('input'); inp.type = 'text'; inp.placeholder = ph; inp.value = getKey(); inp.autocomplete = 'off'; inp.spellcheck = false;
+    const br = el('div', 'actions');
+    const save = el('button', 'btn primary', 'Salva'); save.onclick = () => { setKey(inp.value.trim()); flash(inp.value.trim() ? 'Chiave salvata.' : 'Chiave rimossa.'); };
+    const test = el('button', 'btn', 'Verifica'); test.onclick = async () => {
+      setKey(inp.value.trim()); test.textContent = 'Controllo…';
+      try { flash(await testFn()); } catch (e) { flash(e.message || 'Verifica non riuscita.', true); }
+      test.textContent = 'Verifica';
+    };
+    br.append(save, test); r.append(inp, br); s.appendChild(r);
+  };
 
-  /* fonti */
-  const f = sec('Fonti musicali', 'Scegli da dove cercare la musica.');
+  const f = sec('Fonti musicali', 'Aurora cerca sempre su tutte le fonti attive. Qui scegli quali tenere.');
   toggle(f, 'Internet Archive', 'Scaricabile offline. Nessuna chiave richiesta.', 'archive');
-  toggle(f, 'Jamendo', 'Scaricabile offline solo se l\'artista lo permette. Serve il Client ID (qui sotto).', 'jamendo');
   toggle(f, 'Dischi d\'epoca (Internet Archive)', 'Centinaia di migliaia di registrazioni a 78 giri: jazz, swing, opera. Scaricabili offline.', 'archive78');
+  toggle(f, 'Jamendo', 'Scaricabile offline solo se l\'artista lo permette. Serve il Client ID (qui sotto).', 'jamendo');
   toggle(f, 'Audius', 'Solo streaming: non si può scaricare. Nessuna chiave richiesta.', 'audius');
+  toggle(f, 'YouTube', 'Brani interi dal lettore ufficiale di YouTube, solo streaming. Serve una chiave gratuita (qui sotto).', 'youtube');
   toggle(f, 'Anteprime dal catalogo commerciale', 'Estratti di 30 secondi forniti da Apple, non scaricabili. Servono a trovare un brano e aprirlo per intero sul tuo servizio.', 'itunes');
   const fr = el('label', 'setrow'); fr.appendChild(el('div', null, '<b>Servizio per i brani interi</b><span>Dove si apre il pulsante ↗ delle anteprime. Serve un tuo account su quel servizio.</span>'));
   const sel = el('select'); [['spotify', 'Spotify'], ['ytmusic', 'YouTube Music'], ['apple', 'Apple Music']].forEach(([v, l]) => { const o = el('option', null, l); o.value = v; sel.appendChild(o); });
   sel.value = state.settings.fullService; sel.onchange = () => { state.settings.fullService = sel.value; saveSettings(); };
   fr.appendChild(sel); f.appendChild(fr);
-  toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius e le anteprime da Home e ricerca.', 'onlyDownloadable');
+  toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius, YouTube e anteprime da Home e ricerca.', 'onlyDownloadable');
 
-  /* Jamendo */
-  const jr = el('div', 'setrow col');
-  jr.innerHTML = '<div><b>Jamendo Client ID</b><span>Gratis su developer.jamendo.com: crea un\'app e copia il Client ID. Resta salvato solo in questo browser.</span></div>';
-  const inp = el('input'); inp.type = 'text'; inp.placeholder = 'Incolla qui il Client ID'; inp.value = state.jamKey; inp.autocomplete = 'off'; inp.spellcheck = false;
-  const br = el('div', 'actions');
-  const save = el('button', 'btn primary', 'Salva'); save.onclick = () => { state.jamKey = inp.value.trim(); store.set('jamKey', state.jamKey); flash(state.jamKey ? 'Client ID salvato.' : 'Client ID rimosso.'); };
-  const test = el('button', 'btn', 'Verifica'); test.onclick = async () => {
-    state.jamKey = inp.value.trim(); store.set('jamKey', state.jamKey); test.textContent = 'Controllo…';
-    try { const r = await sources.jamendo(''); flash(r.length ? 'Jamendo funziona: ' + r.length + ' brani trovati.' : 'Chiave accettata ma nessun brano restituito.'); }
-    catch (e) { flash(e.message || 'Verifica non riuscita.', true); }
-    test.textContent = 'Verifica';
-  };
-  br.append(save, test); jr.append(inp, br); f.appendChild(jr);
+  const k = sec('Chiavi di accesso', 'Restano salvate solo in questo browser.');
+  keyRow(k, 'Jamendo Client ID', 'Gratis su developer.jamendo.com: crea un\'app e copia il Client ID.',
+    () => state.jamKey, (v) => { state.jamKey = v; store.set('jamKey', v); },
+    async () => { const r = await sources.jamendo(''); return r.length ? 'Jamendo funziona: ' + r.length + ' brani trovati.' : 'Chiave accettata ma nessun brano restituito.'; }, 'Incolla qui il Client ID');
+  keyRow(k, 'Chiave API di YouTube', 'Su console.cloud.google.com crea un progetto, abilita "YouTube Data API v3" e crea una chiave API (gratis, circa 100 ricerche al giorno). Consiglio: limita la chiave a questo sito.',
+    () => state.ytKey, (v) => { state.ytKey = v; store.set('ytKey', v); },
+    async () => { const r = await sources.youtube('musica'); return r.length ? 'YouTube funziona: ' + r.length + ' risultati.' : 'Chiave accettata ma nessun risultato.'; }, 'Incolla qui la chiave API');
 
-  /* riproduzione */
   const p = sec('Riproduzione');
   toggle(p, 'Brano successivo automatico', 'Quando un brano finisce parte il successivo in coda.', 'autoNext');
 
-  /* offline */
   const o = sec('Offline e spazio');
   const info = el('div', 'setrow col'); info.innerHTML = '<div><b>Download</b><span id="dlInfo">Calcolo…</span></div>'; o.appendChild(info);
   (async () => {
@@ -491,7 +583,7 @@ function renderSettings() {
     let pers = ''; try { pers = (await navigator.storage?.persisted?.()) ? ' I download sono protetti dalla pulizia automatica.' : ' Il browser potrebbe cancellare i download se manca spazio.'; } catch {}
     const n = $('#dlInfo'); if (n) n.textContent = `${state.downloads.length} brani scaricati (${fmtBytes(bytes)}).${site}${pers}`;
   })();
-  action(o, 'Proteggi i download', 'Chiede al browser di non cancellarli automaticamente.', 'Proteggi', async (b) => {
+  action(o, 'Proteggi i download', 'Chiede al browser di non cancellarli automaticamente.', 'Proteggi', async () => {
     try { const ok = await navigator.storage.persist(); flash(ok ? 'Download protetti.' : 'Il browser non ha concesso la protezione (succede se non usi spesso il sito o se l\'app non è installata).', !ok); } catch { flash('Non supportato da questo browser.', true); }
   });
   action(o, 'Elimina tutti i download', 'Libera spazio. I brani resteranno ascoltabili in streaming.', 'Elimina', async () => {
@@ -501,7 +593,6 @@ function renderSettings() {
     await refreshDownloads(); flash('Download eliminati.'); show(state.view);
   }, true);
 
-  /* dati */
   const d = sec('I tuoi dati', 'Preferiti e ascolti restano su questo dispositivo: usa esporta/importa per spostarli.');
   action(d, 'Esporta preferiti', state.favs.length + ' brani nel file.', 'Esporta', () => {
     const blob = new Blob([JSON.stringify(state.favs, null, 2)], { type: 'application/json' });
@@ -516,36 +607,79 @@ function renderSettings() {
         if (!Array.isArray(arr)) throw new Error();
         let n = 0;
         arr.forEach((t) => {
-          if (t && typeof t.id === 'string' && typeof t.title === 'string' && typeof t.url === 'string' && /^https:\/\//.test(t.url) && !state.favs.some((x) => x.id === t.id)) {
+          const okUrl = t && (t.src === 'youtube' || (typeof t.url === 'string' && /^https:\/\//.test(t.url)));
+          if (t && typeof t.id === 'string' && typeof t.title === 'string' && okUrl && !state.favs.some((x) => x.id === t.id)) {
             state.favs.push(stripTrack({ ...t, title: String(t.title).slice(0, 200), artist: String(t.artist ?? '').slice(0, 200) })); n++;
           }
         });
-        store.set('favs', state.favs); flash(n + ' preferiti importati.');
+        store.set('favs', state.favs); renderSidebar(); flash(n + ' preferiti importati.');
       } catch { flash('File non valido.', true); }
     };
     fi.click();
   });
-  action(d, 'Cancella "ascoltati di recente"', 'Svuota la lista nella Home.', 'Cancella', () => { state.recents = []; store.set('recents', []); flash('Cronologia cancellata.'); });
+  action(d, 'Cancella "ascoltati di recente"', 'Svuota la lista nella Home.', 'Cancella', () => { state.recents = []; store.set('recents', []); renderSidebar(); flash('Cronologia cancellata.'); });
   action(d, 'Cancella tutti i preferiti', 'Non si può annullare.', 'Cancella', () => {
     if (!state.favs.length) return flash('Non hai preferiti.');
-    if (confirm('Cancellare tutti i ' + state.favs.length + ' preferiti?')) { state.favs = []; store.set('favs', []); syncMarks(); flash('Preferiti cancellati.'); }
+    if (confirm('Cancellare tutti i ' + state.favs.length + ' preferiti?')) { state.favs = []; store.set('favs', []); syncMarks(); renderSidebar(); flash('Preferiti cancellati.'); }
   }, true);
 
-  /* app */
   const a = sec('App');
   const inst = isStandalone() || store.get('installed', false);
-  if (inst && !deferred) {
-    a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Aurora risulta già installata su questo dispositivo.</span></div>'));
-  } else if (deferred) {
-    action(a, 'Installa Aurora', 'La installa come app, con icona propria.', 'Installa', () => doInstall());
-  } else {
-    a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Il browser non ha proposto l\'installazione automatica. Cerca l\'icona di installazione a destra nella barra degli indirizzi (monitor con freccia) oppure apri il menu del browser (tre puntini o tre righe) e scegli "Installa Aurora" / "Installa pagina come app". Su iPhone: Condividi → Aggiungi alla schermata Home.</span></div>'));
-  }
+  if (inst && !deferred) a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Aurora risulta già installata su questo dispositivo.</span></div>'));
+  else if (deferred) action(a, 'Installa Aurora', 'La installa come app, con icona propria.', 'Installa', () => doInstall());
+  else a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Il browser non ha proposto l\'installazione automatica. Cerca l\'icona di installazione a destra nella barra degli indirizzi (monitor con freccia) oppure apri il menu del browser (tre puntini o tre righe) e scegli "Installa Aurora" / "Installa pagina come app". Su iPhone: Condividi → Aggiungi alla schermata Home.</span></div>'));
   action(a, 'Cerca aggiornamenti', 'Ricarica l\'app e prende l\'ultima versione pubblicata.', 'Aggiorna', async () => {
     try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch {}
     location.reload();
   });
   a.appendChild(el('div', 'note', 'Aurora versione ' + APP_VERSION));
+}
+
+/* ---------- YouTube: lettore ufficiale incorporato ---------- */
+let yt = null, ytApi = null, ytTimer = null;
+const curTrack = () => state.queue[state.index];
+const curIsYT = () => curTrack()?.src === 'youtube';
+function loadYTApi() {
+  if (ytApi) return ytApi;
+  ytApi = new Promise((res, rej) => {
+    window.onYouTubeIframeAPIReady = () => res();
+    const s = el('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => { ytApi = null; rej(new Error('YouTube non raggiungibile.')); };
+    document.head.appendChild(s);
+  });
+  return ytApi;
+}
+async function ensureYT() {
+  await loadYTApi();
+  if (yt) return yt;
+  $('#ytBox').hidden = false;
+  yt = await new Promise((res) => {
+    const p = new YT.Player('ytFrame', {
+      width: 200, height: 200, playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
+      events: {
+        onReady: () => res(p),
+        onStateChange: (e) => {
+          if (!curIsYT()) return;
+          if (e.data === 1) { setPlayingUI(true); } else if (e.data === 2) { setPlayingUI(false); } else if (e.data === 0) { setPlayingUI(false); if (state.settings.autoNext || state.repeat === 2) next(true); }
+        },
+        onError: () => { flash('Questo video non si può riprodurre qui, passo al successivo.', true); setTimeout(() => next(false), 900); },
+      },
+    });
+  });
+  return yt;
+}
+function startYtTimer() {
+  clearInterval(ytTimer);
+  ytTimer = setInterval(() => {
+    if (!curIsYT() || !yt?.getCurrentTime) return;
+    const c = yt.getCurrentTime() || 0, d = yt.getDuration() || 0;
+    $('#tCur').textContent = fmtT(c); $('#tDur').textContent = fmtT(d);
+    if (!seeking && d) $('#seek').value = Math.round((c / d) * 1000);
+  }, 500);
+}
+const curTime = () => (curIsYT() ? (yt?.getCurrentTime?.() || 0) : audio.currentTime);
+function setPlayingUI(on) {
+  $('#btnPlay').textContent = on ? '⏸' : '▶';
+  document.body.classList.toggle('is-playing', on);
 }
 
 /* ---------- player ---------- */
@@ -555,43 +689,59 @@ function playQueue(tracks, start) {
   load(true);
 }
 async function load(autoplay) {
-  const t = state.queue[state.index];
+  const t = curTrack();
   if (!t) return;
   if (objUrl) { URL.revokeObjectURL(objUrl); objUrl = null; }
-  let src = t.url;
-  if (state.dlIds.has(t.id)) {
-    try { const rec = await idb.get(t.id); if (rec?.blob) src = objUrl = URL.createObjectURL(rec.blob); } catch {}
-  }
-  if (state.queue[state.index] !== t) return;
-  audio.src = src;
   $('#player').hidden = false;
   $('#title').textContent = t.title;
   $('#artist').textContent = t.artist;
   const cover = fixImg($('#cover')); cover.src = t.cover || placeholder;
   document.title = `${t.title} – Aurora`;
+  $('#seek').value = 0; $('#tCur').textContent = '0:00'; $('#tDur').textContent = t.duration ? fmtT(t.duration) : '0:00';
   state.recents = [stripTrack(t), ...state.recents.filter((x) => x.id !== t.id)].slice(0, 20);
-  store.set('recents', state.recents);
-  if (autoplay) audio.play().catch(() => flash('Tocca play per avviare la riproduzione.', true));
+  store.set('recents', state.recents); renderSidebar();
+  if (t.src === 'youtube') {
+    audio.pause(); audio.removeAttribute('src');
+    try {
+      const p = await ensureYT();
+      if (curTrack() !== t) return;
+      $('#ytBox').hidden = false;
+      p.loadVideoById(t.videoId); startYtTimer();
+    } catch (e) { flash(e.message || 'YouTube non disponibile.', true); }
+  } else {
+    if (yt) { try { yt.pauseVideo(); } catch {} }
+    $('#ytBox').hidden = true;
+    let src = t.url;
+    if (state.dlIds.has(t.id)) {
+      try { const rec = await idb.get(t.id); if (rec?.blob) src = objUrl = URL.createObjectURL(rec.blob); } catch {}
+    }
+    if (curTrack() !== t) return;
+    audio.src = src;
+    if (autoplay) audio.play().catch(() => flash('Tocca play per avviare la riproduzione.', true));
+  }
   setMediaSession(t);
   syncMarks();
 }
 function next(auto) {
   if (!state.queue.length) return;
-  if (auto && state.repeat === 2) { audio.currentTime = 0; audio.play(); return; }
+  if (auto && state.repeat === 2) { if (curIsYT()) { yt.seekTo(0); yt.playVideo(); } else { audio.currentTime = 0; audio.play(); } return; }
   let i = state.index + 1;
   if (state.shuffle && state.queue.length > 1) { do { i = Math.floor(Math.random() * state.queue.length); } while (i === state.index); }
-  if (i >= state.queue.length) { if (state.repeat === 1) i = 0; else { audio.pause(); return; } }
+  if (i >= state.queue.length) { if (state.repeat === 1) i = 0; else { audio.pause(); try { yt?.pauseVideo(); } catch {} return; } }
   state.index = i; load(true);
 }
 function prev() {
-  if (audio.currentTime > 3) { audio.currentTime = 0; return; }
+  if (curTime() > 3) { if (curIsYT()) yt.seekTo(0, true); else audio.currentTime = 0; return; }
   state.index = (state.index - 1 + state.queue.length) % state.queue.length; load(true);
 }
-const togglePlay = () => (audio.paused ? audio.play().catch(() => {}) : audio.pause());
+function togglePlay() {
+  if (curIsYT()) { if (!yt) return; yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo(); return; }
+  audio.paused ? audio.play().catch(() => {}) : audio.pause();
+}
 
 /* aggiorna evidenziazioni e pulsanti ♡ / ⬇ ovunque */
 function syncMarks() {
-  const cur = state.queue[state.index];
+  const cur = curTrack();
   document.querySelectorAll('[data-id]').forEach((n) => {
     const id = n.dataset.id;
     n.classList.toggle('playing', !!cur && id === cur.id);
@@ -619,31 +769,36 @@ function setMediaSession(t) {
     title: t.title, artist: t.artist, album: t.album || '', artwork: t.cover ? [{ src: t.cover, sizes: '200x200' }] : [],
   });
   const h = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
-  h('play', () => audio.play()); h('pause', () => audio.pause());
+  h('play', togglePlay); h('pause', togglePlay);
   h('previoustrack', prev); h('nexttrack', () => next(false));
-  h('seekto', (d) => { audio.currentTime = d.seekTime; });
+  h('seekto', (d) => { if (curIsYT()) yt.seekTo(d.seekTime, true); else audio.currentTime = d.seekTime; });
 }
 
 /* ---------- eventi ---------- */
-audio.addEventListener('play', () => { $('#btnPlay').textContent = '⏸'; });
-audio.addEventListener('pause', () => { $('#btnPlay').textContent = '▶'; });
+audio.addEventListener('play', () => { if (!curIsYT()) setPlayingUI(true); });
+audio.addEventListener('pause', () => { if (!curIsYT()) setPlayingUI(false); });
 audio.addEventListener('ended', () => { if (state.settings.autoNext || state.repeat === 2) next(true); });
-audio.addEventListener('error', () => { if (!audio.src) return; flash('Brano non riproducibile, passo al successivo.', true); setTimeout(() => next(false), 900); });
+audio.addEventListener('error', () => { if (!audio.getAttribute('src') || curIsYT()) return; flash('Brano non riproducibile, passo al successivo.', true); setTimeout(() => next(false), 900); });
 audio.addEventListener('loadedmetadata', () => { $('#tDur').textContent = fmtT(audio.duration); });
 let seeking = false;
 audio.addEventListener('timeupdate', () => {
+  if (curIsYT()) return;
   $('#tCur').textContent = fmtT(audio.currentTime);
   if (!seeking && audio.duration) $('#seek').value = Math.round((audio.currentTime / audio.duration) * 1000);
 });
 $('#seek').addEventListener('input', () => { seeking = true; });
-$('#seek').addEventListener('change', (e) => { if (audio.duration) audio.currentTime = (e.target.value / 1000) * audio.duration; seeking = false; });
-$('#vol').addEventListener('input', (e) => { audio.volume = e.target.value / 100; store.set('vol', e.target.value); });
+$('#seek').addEventListener('change', (e) => {
+  if (curIsYT()) { const d = yt?.getDuration?.() || 0; if (d) yt.seekTo((e.target.value / 1000) * d, true); }
+  else if (audio.duration) audio.currentTime = (e.target.value / 1000) * audio.duration;
+  seeking = false;
+});
+$('#vol').addEventListener('input', (e) => { audio.volume = e.target.value / 100; try { yt?.setVolume(+e.target.value); } catch {} store.set('vol', e.target.value); });
 $('#btnPlay').onclick = togglePlay;
 $('#btnNext').onclick = () => next(false);
 $('#btnPrev').onclick = prev;
-$('#btnFav').onclick = () => { const t = state.queue[state.index]; if (t) toggleFav(t); };
-$('#btnDl').onclick = () => { const t = state.queue[state.index]; if (t) toggleDl(t); };
-$('#btnFull').onclick = () => { const t = state.queue[state.index]; if (t) openFull(t); };
+$('#btnFav').onclick = () => { const t = curTrack(); if (t) toggleFav(t); };
+$('#btnDl').onclick = () => { const t = curTrack(); if (t) toggleDl(t); };
+$('#btnFull').onclick = () => { const t = curTrack(); if (t) openFull(t); };
 $('#btnQueue').onclick = () => { if (state.view?.type !== 'queue') go({ type: 'queue' }); };
 $('#btnShuffle').onclick = () => { state.shuffle = !state.shuffle; syncMarks(); };
 $('#btnRepeat').onclick = (e) => {
@@ -652,7 +807,9 @@ $('#btnRepeat').onclick = (e) => {
   e.currentTarget.classList.toggle('on', state.repeat > 0);
 };
 document.addEventListener('keydown', (e) => {
-  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (e.key === '/' && !typing) { e.preventDefault(); if (state.view?.type !== 'search') go({ type: 'search' }); else document.querySelector('.searchbar input')?.focus(); return; }
+  if (typing) return;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   if (e.code === 'ArrowRight') next(false);
   if (e.code === 'ArrowLeft') prev();
@@ -663,7 +820,6 @@ const isStandalone = () => matchMedia('(display-mode: standalone)').matches || m
 let deferred = null;
 const DISMISS_MS = 7 * 24 * 3600 * 1000;
 window.addEventListener('beforeinstallprompt', (e) => {
-  // il browser lancia questo evento solo se l'app NON è installata: il segnale è affidabile
   e.preventDefault(); deferred = e; store.set('installed', false);
   const at = store.get('installDismissedAt', 0);
   if (!isStandalone() && Date.now() - at > DISMISS_MS) $('#installBar').hidden = false;
@@ -677,7 +833,6 @@ async function doInstall() {
 $('#btnInstall').onclick = doInstall;
 $('#btnInstallClose').onclick = () => { store.set('installDismissedAt', Date.now()); $('#installBar').hidden = true; };
 if (isStandalone()) store.set('installed', true);
-$('#btnSettings').onclick = () => { if (state.view?.type !== 'settings') go({ type: 'settings' }); };
 
 /* avvio */
 (async function init() {
@@ -687,5 +842,6 @@ $('#btnSettings').onclick = () => { if (state.view?.type !== 'settings') go({ ty
   const start = navigator.onLine ? { type: 'home' } : { type: 'downloads' };
   history.replaceState({ view: start, depth: 0 }, '');
   show(start);
+  renderSidebar();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

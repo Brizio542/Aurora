@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Aurora – Musica in streaming</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f0b1e">
+<meta name="theme-color" content="#0c091c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -13,24 +13,28 @@
 <body>
 <div class="shell">
   <aside class="side">
-    <div class="brand"><span class="logo">◐</span> Aurora</div>
+    <button class="brand" id="brand" aria-label="Aurora: vai alla Home"><img src="icons/icon-192.png" alt="" width="36" height="36"><span>Aurora</span></button>
     <nav class="nav" id="nav" aria-label="Navigazione principale">
       <button data-go="home" class="on"><i>⌂</i><span>Home</span></button>
       <button data-go="search"><i>⌕</i><span>Cerca</span></button>
       <button data-go="library"><i>♥</i><span>Preferiti</span></button>
       <button data-go="downloads"><i>⬇</i><span>Scaricati</span></button>
     </nav>
+    <section class="lib" id="lib" aria-label="La tua libreria"></section>
   </aside>
 
   <div class="content">
     <header class="top">
       <button id="btnBack" class="icon" aria-label="Indietro" hidden>←</button>
+      <button class="brand mini-brand" id="brandTop" aria-label="Aurora: vai alla Home"><img src="icons/icon-192.png" alt="" width="30" height="30"></button>
       <h1 id="viewTitle">Home</h1>
       <button id="btnSettings" class="icon" aria-label="Impostazioni">⚙</button>
     </header>
     <main id="main"></main>
   </div>
 </div>
+
+<div id="ytBox" hidden><div id="ytFrame"></div></div>
 
 <footer class="player" id="player" hidden>
   <div class="now">
