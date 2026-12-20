@@ -19,9 +19,9 @@ const state = {
   searchSrc: store.get('searchSrc', 'all'),
   downloads: [], dlIds: new Set(), progress: new Map(),
   view: null,
-  settings: { audius: true, archive: true, jamendo: true, onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
+  settings: { audius: true, archive: true, archive78: true, jamendo: true, itunes: true, fullService: 'spotify', onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
 };
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3';
 /* un brano è scaricabile solo se la fonte lo consente: Internet Archive sì, Jamendo solo se lo permette il brano, Audius mai */
 const canDl = (t) => t.src === 'archive' || (t.src === 'jamendo' && t.downloadable === true);
 const saveSettings = () => store.set('settings', state.settings);
@@ -30,6 +30,8 @@ function enabledSources() {
   if (s.audius && !s.onlyDownloadable) out.push('audius');
   if (s.jamendo) out.push('jamendo');
   if (s.archive) out.push('archive');
+  if (s.archive78) out.push('archive78');
+  if (s.itunes && !s.onlyDownloadable) out.push('itunes');
   return out;
 }
 const fmtBytes = (b) => (b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB');
@@ -99,7 +101,7 @@ function flash(msg, err) {
 }
 
 async function downloadTrack(t) {
-  if (!canDl(t)) return flash(t.src === 'audius' ? 'Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive si possono scaricare.' : 'L\'artista non permette il download di questo brano: si può solo ascoltare in streaming.', true);
+  if (!canDl(t)) return flash(t.src === 'itunes' ? 'Questa è un\'anteprima di 30 secondi: non si può scaricare. Usa ↗ per ascoltare il brano intero sul tuo servizio.' : t.src === 'audius' ? 'Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive si possono scaricare.' : 'L\'artista non permette il download di questo brano: si può solo ascoltare in streaming.', true);
   if (state.progress.has(t.id)) return;
   state.progress.set(t.id, 0); syncMarks();
   try { navigator.storage?.persist?.(); } catch {}
@@ -140,13 +142,13 @@ function toggleFav(t) {
   store.set('favs', state.favs); syncMarks();
   if (state.view?.type === 'library') show(state.view);
 }
-const stripTrack = (t) => ({ kind: 'track', src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, dlUrl: t.dlUrl, downloadable: t.downloadable, duration: t.duration });
+const stripTrack = (t) => ({ kind: 'track', link: t.link, src: t.src, id: t.id, title: t.title, artist: t.artist, album: t.album, cover: t.cover, url: t.url, dlUrl: t.dlUrl, downloadable: t.downloadable, duration: t.duration });
 
 /* ---------- sorgenti ---------- */
 const sources = {
-  async archive(query) {
-    const q = query.trim() || 'jazz';
-    const lucene = `(${q}) AND mediatype:audio AND (collection:audio_music OR collection:netlabels OR collection:etree OR collection:opensource_audio)`;
+  async archiveSearch(query, collections, fallback) {
+    const words = query.replace(/["':()\[\]{}^~*?\\\/!&|+-]/g, ' ').trim().split(/\s+/).filter(Boolean).join(' ') || fallback;
+    const lucene = `(${words}) AND mediatype:audio AND (${collections.map((c) => 'collection:' + c).join(' OR ')})`;
     const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(lucene) +
       '&fl[]=identifier&fl[]=title&fl[]=creator&rows=24&sort[]=downloads+desc&output=json';
     const data = await getJSON(url);
@@ -157,9 +159,14 @@ const sources = {
       cover: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
     }));
   },
+  archive(query) { return this.archiveSearch(query, ['audio_music', 'netlabels', 'etree', 'opensource_audio'], 'jazz'); },
+  archive78(query) { return this.archiveSearch(query, ['78rpm', 'georgeblood'], 'jazz'); },
   async archiveTracks(album) {
     const data = await getJSON('https://archive.org/metadata/' + encodeURIComponent(album.id));
-    const files = (data.files || []).filter((f) => /mp3/i.test(f.format || '') || /\.mp3$/i.test(f.name || ''));
+    const mp3 = (data.files || []).filter((f) => /\.mp3$/i.test(f.name || ''));
+    // se esiste la versione "VBR MP3" usa solo quella: evita doppioni a bassa qualità
+    const vbr = mp3.filter((f) => /VBR MP3/i.test(f.format || ''));
+    const files = vbr.length ? vbr : mp3;
     const seen = new Set();
     return files.filter((f) => !seen.has(f.name) && seen.add(f.name)).map((f) => ({
       kind: 'track', src: 'archive', id: album.id + '/' + f.name,
@@ -181,6 +188,15 @@ const sources = {
       downloadable: t.audiodownload_allowed === true, dlUrl: t.audiodownload_allowed === true ? t.audiodownload : undefined,
     }));
   },
+  async itunes(query) {
+    const q = query.trim();
+    if (!q) return [];
+    const d = await getJSON('https://itunes.apple.com/search?term=' + encodeURIComponent(q) + '&media=music&entity=song&limit=30&country=IT');
+    return (d.results || []).filter((r) => r.previewUrl).map((r) => ({
+      kind: 'track', src: 'itunes', id: 'i' + r.trackId, title: r.trackName, artist: r.artistName, album: r.collectionName,
+      cover: (r.artworkUrl100 || '').replace('100x100', '200x200'), url: r.previewUrl, duration: 30, link: r.trackViewUrl,
+    }));
+  },
   async audius(query) {
     const q = query.trim();
     const base = 'https://api.audius.co/v1/tracks';
@@ -193,7 +209,15 @@ const sources = {
     }));
   },
 };
-const SRC_NAME = { archive: 'Internet Archive', jamendo: 'Jamendo', audius: 'Audius' };
+const SRC_NAME = { archive: 'Internet Archive', archive78: 'Dischi d\'epoca', jamendo: 'Jamendo', audius: 'Audius', itunes: 'Anteprime 30s' };
+
+/* apre il brano intero sul servizio scelto nelle impostazioni */
+function openFull(t) {
+  const q = encodeURIComponent(`${t.artist} ${t.title}`);
+  const s = state.settings.fullService;
+  const url = s === 'ytmusic' ? 'https://music.youtube.com/search?q=' + q : s === 'apple' ? (t.link || 'https://music.apple.com/it/search?term=' + q) : 'https://open.spotify.com/search/' + q;
+  window.open(url, '_blank', 'noopener');
+}
 
 /* ---------- navigazione (con tasto Indietro) ---------- */
 function go(view, replace) {
@@ -243,6 +267,12 @@ function rowEl(it, list) {
     li.append(el('span', 'badge', 'album'), el('span', 'chev', '›'));
   } else {
     li.append(el('span', 'd', fmt(it.duration)));
+    if (it.src === 'itunes') {
+      li.append(el('span', 'badge', '30s'));
+      const full = el('button', 'mini'); full.textContent = '↗'; full.title = 'Ascolta il brano intero sul tuo servizio'; full.setAttribute('aria-label', 'Ascolta il brano intero');
+      full.onclick = (e) => { e.stopPropagation(); openFull(it); };
+      li.append(full);
+    }
     const f = el('button', 'mini fav'); f.setAttribute('aria-label', 'Preferito');
     f.onclick = (e) => { e.stopPropagation(); toggleFav(it); };
     li.append(f);
@@ -324,6 +354,7 @@ function renderHome() {
     shelf('Jazz da Internet Archive', () => sources.archive('jazz'), { quiet: true });
     shelf('Classica da Internet Archive', () => sources.archive('classical piano'), { quiet: true });
   }
+  if (on.includes('archive78')) shelf('Dischi d\'epoca a 78 giri: jazz', () => sources.archive78('jazz'), { quiet: true });
 }
 
 let searchToken = 0, searchTimer;
@@ -360,14 +391,15 @@ function renderSearch(view) {
     const results = await Promise.allSettled(list.map((s) => sources[s](q)));
     if (mine !== searchToken) return;
     out.innerHTML = '';
-    const tracks = [], albums = [], notes = [];
+    const tracks = [], albums = [], previews = [], notes = [];
     results.forEach((r, i) => {
-      if (r.status === 'fulfilled') r.value.forEach((x) => (x.kind === 'album' ? albums : tracks).push(x));
+      if (r.status === 'fulfilled') r.value.forEach((x) => (x.kind === 'album' ? albums : x.src === 'itunes' ? previews : tracks).push(x));
       else if (!(list[i] === 'jamendo' && !state.jamKey && state.searchSrc === 'all')) notes.push(`${SRC_NAME[list[i]]}: ${r.reason?.message || 'non disponibile'}`);
     });
     if (tracks.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Brani'), listEl(tracks)); out.appendChild(s); }
     if (albums.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Album (Internet Archive)'), listEl(albums)); out.appendChild(s); }
-    if (!tracks.length && !albums.length) out.appendChild(el('div', 'empty', 'Nessun risultato.'));
+    if (previews.length) { const s = el('section', 'section'); s.append(el('h2', null, 'Anteprime di 30 secondi'), el('p', 'hint', 'Dal catalogo commerciale. Tocca ↗ per ascoltare il brano intero su ' + ({ spotify: 'Spotify', ytmusic: 'YouTube Music', apple: 'Apple Music' }[state.settings.fullService] || 'Spotify') + '.'), listEl(previews)); out.appendChild(s); }
+    if (!tracks.length && !albums.length && !previews.length) out.appendChild(el('div', 'empty', 'Nessun risultato.'));
     notes.forEach((n) => out.appendChild(el('div', 'note err', esc(n))));
     syncMarks();
   };
@@ -422,8 +454,14 @@ function renderSettings() {
   const f = sec('Fonti musicali', 'Scegli da dove cercare la musica.');
   toggle(f, 'Internet Archive', 'Scaricabile offline. Nessuna chiave richiesta.', 'archive');
   toggle(f, 'Jamendo', 'Scaricabile offline solo se l\'artista lo permette. Serve il Client ID (qui sotto).', 'jamendo');
+  toggle(f, 'Dischi d\'epoca (Internet Archive)', 'Centinaia di migliaia di registrazioni a 78 giri: jazz, swing, opera. Scaricabili offline.', 'archive78');
   toggle(f, 'Audius', 'Solo streaming: non si può scaricare. Nessuna chiave richiesta.', 'audius');
-  toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius da Home e ricerca.', 'onlyDownloadable');
+  toggle(f, 'Anteprime dal catalogo commerciale', 'Estratti di 30 secondi forniti da Apple, non scaricabili. Servono a trovare un brano e aprirlo per intero sul tuo servizio.', 'itunes');
+  const fr = el('label', 'setrow'); fr.appendChild(el('div', null, '<b>Servizio per i brani interi</b><span>Dove si apre il pulsante ↗ delle anteprime. Serve un tuo account su quel servizio.</span>'));
+  const sel = el('select'); [['spotify', 'Spotify'], ['ytmusic', 'YouTube Music'], ['apple', 'Apple Music']].forEach(([v, l]) => { const o = el('option', null, l); o.value = v; sel.appendChild(o); });
+  sel.value = state.settings.fullService; sel.onchange = () => { state.settings.fullService = sel.value; saveSettings(); };
+  fr.appendChild(sel); f.appendChild(fr);
+  toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius e le anteprime da Home e ricerca.', 'onlyDownloadable');
 
   /* Jamendo */
   const jr = el('div', 'setrow col');
@@ -567,6 +605,8 @@ function syncMarks() {
     $('#btnFav').textContent = fav ? '♥' : '♡'; $('#btnFav').classList.toggle('on', fav);
     $('#btnDl').textContent = p != null ? p + '%' : dl ? '✔' : '⬇'; $('#btnDl').classList.toggle('on', dl);
     const nodl = !canDl(cur) && !dl;
+    $('#btnFull').hidden = cur.src !== 'itunes';
+    $('#btnDl').hidden = cur.src === 'itunes';
     $('#btnDl').classList.toggle('na', nodl);
     if (nodl) $('#btnDl').textContent = '⬇';
   }
@@ -603,6 +643,7 @@ $('#btnNext').onclick = () => next(false);
 $('#btnPrev').onclick = prev;
 $('#btnFav').onclick = () => { const t = state.queue[state.index]; if (t) toggleFav(t); };
 $('#btnDl').onclick = () => { const t = state.queue[state.index]; if (t) toggleDl(t); };
+$('#btnFull').onclick = () => { const t = state.queue[state.index]; if (t) openFull(t); };
 $('#btnQueue').onclick = () => { if (state.view?.type !== 'queue') go({ type: 'queue' }); };
 $('#btnShuffle').onclick = () => { state.shuffle = !state.shuffle; syncMarks(); };
 $('#btnRepeat').onclick = (e) => {

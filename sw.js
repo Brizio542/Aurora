@@ -1,6 +1,6 @@
 // Service worker: mette in cache solo il guscio dell'app (HTML/CSS/JS/icone).
 // L'audio e le API restano sempre in rete, così lo streaming non viene mai intercettato.
-const CACHE = 'aurora-shell-v5';
+const CACHE = 'aurora-shell-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

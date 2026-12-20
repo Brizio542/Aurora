@@ -152,3 +152,5 @@ menu button[value=ok]{background:var(--accent)}
 .btn.danger{background:#5b1a3a;color:#fbcfe8}
 .section .hint{margin:-4px 0 8px;font-size:13px}
 .mini.na,#btnDl.na{opacity:.35}
+
+.setrow select{padding:8px 10px;border-radius:10px;border:1px solid #3a2f66;background:var(--bg);color:var(--text);flex:none}
