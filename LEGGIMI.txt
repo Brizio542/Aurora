@@ -11,6 +11,9 @@ INSTALLARE SUL TELEFONO
 Serve un indirizzo HTTPS: trascina la cartella su app.netlify.com/drop (gratis, nessun terminale)
 oppure usa GitHub Pages / Cloudflare Pages. Poi apri il link dal telefono -> "Installa app".
 
+IMPOSTAZIONI
+Icona ingranaggio in alto a destra: fonti, Client ID Jamendo, download, preferiti, installazione, aggiornamenti.
+
 SORGENTI
 - Internet Archive e Audius: funzionano subito, nessuna chiave. Audius e' solo streaming.
 - Jamendo: crea un'app gratis su developer.jamendo.com, copia il Client ID e incollalo in Impostazioni (ingranaggio).

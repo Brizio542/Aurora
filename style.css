@@ -138,3 +138,17 @@ menu button[value=ok]{background:var(--accent)}
   .hero img{width:140px;height:140px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* impostazioni */
+.settings{max-width:720px}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;margin:6px 0;border-radius:12px;background:var(--panel)}
+.setrow.col{flex-direction:column;align-items:stretch}
+.setrow b,.setrow span{display:block}
+.setrow span{color:var(--muted);font-size:13px;margin-top:2px}
+.setrow input[type=checkbox]{width:22px;height:22px;flex:none;accent-color:var(--accent2)}
+.setrow input[type=text]{padding:10px 12px;border-radius:10px;border:1px solid #3a2f66;background:var(--bg);margin-top:8px}
+.setrow .btn{flex:none;padding:8px 16px}
+.setrow.col .actions{margin:8px 0 0}
+.btn.danger{background:#5b1a3a;color:#fbcfe8}
+.section .hint{margin:-4px 0 8px;font-size:13px}
+.mini.na,#btnDl.na{opacity:.35}

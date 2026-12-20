@@ -19,7 +19,18 @@ const state = {
   searchSrc: store.get('searchSrc', 'all'),
   downloads: [], dlIds: new Set(), progress: new Map(),
   view: null,
+  settings: { audius: true, archive: true, jamendo: true, onlyDownloadable: false, autoNext: true, ...store.get('settings', {}) },
 };
+const APP_VERSION = '1.2';
+const saveSettings = () => store.set('settings', state.settings);
+function enabledSources() {
+  const s = state.settings, out = [];
+  if (s.audius && !s.onlyDownloadable) out.push('audius');
+  if (s.jamendo) out.push('jamendo');
+  if (s.archive) out.push('archive');
+  return out;
+}
+const fmtBytes = (b) => (b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB');
 
 const GENRES = [
   ['Jazz', 'jazz', 265], ['Rock', 'rock', 350], ['Elettronica', 'electronic', 190], ['Classica', 'classical', 40],
@@ -86,9 +97,10 @@ function flash(msg, err) {
 }
 
 async function downloadTrack(t) {
-  if (t.src === 'audius') return flash('I brani Audius sono solo in streaming: offline non disponibile.', true);
+  if (t.src === 'audius') return flash('Questo brano è di Audius: si può solo ascoltare in streaming. I brani di Internet Archive e Jamendo si possono scaricare.', true);
   if (state.progress.has(t.id)) return;
   state.progress.set(t.id, 0); syncMarks();
+  try { navigator.storage?.persist?.(); } catch {}
   try {
     const r = await fetch(t.url);
     if (!r.ok) throw new Error('Download non riuscito (' + r.status + ')');
@@ -197,7 +209,7 @@ document.querySelectorAll('#nav button').forEach((b) => {
   };
 });
 
-const TITLES = { search: 'Cerca', library: 'Preferiti', downloads: 'Scaricati', queue: 'In coda' };
+const TITLES = { search: 'Cerca', library: 'Preferiti', downloads: 'Scaricati', queue: 'In coda', settings: 'Impostazioni' };
 function greeting() { const h = new Date().getHours(); return h < 6 ? 'Buonanotte' : h < 13 ? 'Buongiorno' : h < 19 ? 'Buon pomeriggio' : 'Buonasera'; }
 
 function show(view) {
@@ -208,7 +220,7 @@ function show(view) {
   $('#btnBack').hidden = !(history.state?.depth > 0);
   main.innerHTML = '';
   window.scrollTo(0, 0);
-  ({ home: renderHome, search: renderSearch, library: renderLibrary, downloads: renderDownloads, queue: renderQueue, album: renderAlbum }[view.type] || renderHome)(view);
+  ({ home: renderHome, search: renderSearch, library: renderLibrary, downloads: renderDownloads, queue: renderQueue, album: renderAlbum, settings: renderSettings }[view.type] || renderHome)(view);
   syncMarks();
 }
 
@@ -231,11 +243,12 @@ function rowEl(it, list) {
     const f = el('button', 'mini fav'); f.setAttribute('aria-label', 'Preferito');
     f.onclick = (e) => { e.stopPropagation(); toggleFav(it); };
     li.append(f);
-    if (it.src !== 'audius') {
-      const d = el('button', 'mini dl'); d.setAttribute('aria-label', 'Scarica per offline');
-      d.onclick = (e) => { e.stopPropagation(); toggleDl(it); };
-      li.append(d);
-    }
+    const d = el('button', 'mini dl' + (it.src === 'audius' ? ' na' : ''));
+    d.setAttribute('aria-label', it.src === 'audius' ? 'Download non disponibile (solo streaming)' : 'Scarica per offline');
+    d.title = it.src === 'audius' ? 'Solo streaming: non scaricabile' : 'Scarica per ascoltare offline';
+    d.textContent = '⬇';
+    d.onclick = (e) => { e.stopPropagation(); toggleDl(it); };
+    li.append(d);
   }
   li.onclick = () => openItem(it, list);
   return li;
@@ -297,11 +310,16 @@ function renderHome() {
     state.recents.forEach((it) => c.appendChild(cardEl(it, state.recents)));
     s.appendChild(c);
   }
-  shelf('In tendenza su Audius', () => sources.audius(''), { quiet: true });
-  if (state.jamKey) shelf('Popolari su Jamendo', () => sources.jamendo(''), { quiet: true });
-  else { const s = section('Jamendo'); s.appendChild(el('div', 'note', 'Aggiungi il tuo Client ID gratuito in ⚙ Impostazioni per vedere anche i brani popolari di Jamendo.')); }
-  shelf('Jazz da Internet Archive', () => sources.archive('jazz'), { quiet: true });
-  shelf('Classica da Internet Archive', () => sources.archive('classical piano'), { quiet: true });
+  const on = enabledSources();
+  if (on.includes('audius')) shelf('In tendenza su Audius (solo streaming)', () => sources.audius(''), { quiet: true });
+  if (on.includes('jamendo')) {
+    if (state.jamKey) shelf('Popolari su Jamendo', () => sources.jamendo(''), { quiet: true });
+    else { const s = section('Jamendo'); const n = el('div', 'note', 'Per vedere i brani di Jamendo serve un Client ID gratuito. '); const b = el('button', 'btn', 'Apri impostazioni'); b.onclick = () => go({ type: 'settings' }); s.append(n, b); }
+  }
+  if (on.includes('archive')) {
+    shelf('Jazz da Internet Archive', () => sources.archive('jazz'), { quiet: true });
+    shelf('Classica da Internet Archive', () => sources.archive('classical piano'), { quiet: true });
+  }
 }
 
 let searchToken = 0, searchTimer;
@@ -310,7 +328,9 @@ function renderSearch(view) {
   const input = el('input'); input.type = 'search'; input.placeholder = 'Brani, artisti, generi…'; input.value = view.q || ''; input.autocomplete = 'off';
   bar.appendChild(input);
   const pills = el('div', 'pills');
-  [['all', 'Tutto'], ['audius', 'Audius'], ['jamendo', 'Jamendo'], ['archive', 'Internet Archive']].forEach(([k, label]) => {
+  const avail = enabledSources();
+  if (state.searchSrc !== 'all' && !avail.includes(state.searchSrc)) state.searchSrc = 'all';
+  [['all', 'Tutto'], ...avail.map((k) => [k, SRC_NAME[k]])].forEach(([k, label]) => {
     const b = el('button', k === state.searchSrc ? 'on' : '', label); b.type = 'button';
     b.onclick = () => { state.searchSrc = k; store.set('searchSrc', k); pills.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); run(); };
     pills.appendChild(b);
@@ -331,7 +351,8 @@ function renderSearch(view) {
       return;
     }
     out.appendChild(el('div', 'skeleton', 'Cerco…'));
-    const list = state.searchSrc === 'all' ? ['audius', 'jamendo', 'archive'] : [state.searchSrc];
+    const list = state.searchSrc === 'all' ? avail : [state.searchSrc];
+    if (!list.length) { out.innerHTML = ''; out.appendChild(el('div', 'empty', 'Nessuna fonte attiva: abilitane almeno una in Impostazioni.')); return; }
     const results = await Promise.allSettled(list.map((s) => sources[s](q)));
     if (mine !== searchToken) return;
     out.innerHTML = '';
@@ -375,6 +396,115 @@ function renderTrackList(items, emptyMsg) {
 function renderLibrary() { renderTrackList(state.favs, 'Non hai ancora preferiti: tocca ♡ accanto a un brano.'); }
 function renderDownloads() { renderTrackList(state.downloads, 'Nessun brano scaricato. Tocca ⬇ accanto a un brano di Internet Archive o Jamendo.'); }
 function renderQueue() { renderTrackList(state.queue, 'La coda è vuota: avvia un brano per riempirla.'); }
+
+
+/* ---------- impostazioni ---------- */
+function renderSettings() {
+  const wrap = el('div', 'settings'); main.appendChild(wrap);
+  const sec = (title, hint) => { const s = el('section', 'section'); s.appendChild(el('h2', null, esc(title))); if (hint) s.appendChild(el('p', 'hint', esc(hint))); wrap.appendChild(s); return s; };
+  const toggle = (s, label, desc, key, after) => {
+    const row = el('label', 'setrow'); row.appendChild(el('div', null, `<b>${esc(label)}</b><span>${esc(desc)}</span>`));
+    const cb = el('input'); cb.type = 'checkbox'; cb.checked = !!state.settings[key];
+    cb.onchange = () => { state.settings[key] = cb.checked; saveSettings(); if (after) after(); };
+    row.appendChild(cb); s.appendChild(row);
+  };
+  const action = (s, label, desc, btnText, fn, danger) => {
+    const row = el('div', 'setrow'); row.appendChild(el('div', null, `<b>${esc(label)}</b><span>${esc(desc)}</span>`));
+    const b = el('button', 'btn' + (danger ? ' danger' : ''), esc(btnText)); b.onclick = () => fn(b, row); row.appendChild(b); s.appendChild(row);
+    return row;
+  };
+
+  /* fonti */
+  const f = sec('Fonti musicali', 'Scegli da dove cercare la musica.');
+  toggle(f, 'Internet Archive', 'Scaricabile offline. Nessuna chiave richiesta.', 'archive');
+  toggle(f, 'Jamendo', 'Scaricabile offline. Serve il Client ID (qui sotto).', 'jamendo');
+  toggle(f, 'Audius', 'Solo streaming: non si può scaricare. Nessuna chiave richiesta.', 'audius');
+  toggle(f, 'Mostra solo brani scaricabili', 'Nasconde Audius da Home e ricerca.', 'onlyDownloadable');
+
+  /* Jamendo */
+  const jr = el('div', 'setrow col');
+  jr.innerHTML = '<div><b>Jamendo Client ID</b><span>Gratis su developer.jamendo.com: crea un\'app e copia il Client ID. Resta salvato solo in questo browser.</span></div>';
+  const inp = el('input'); inp.type = 'text'; inp.placeholder = 'Incolla qui il Client ID'; inp.value = state.jamKey; inp.autocomplete = 'off'; inp.spellcheck = false;
+  const br = el('div', 'actions');
+  const save = el('button', 'btn primary', 'Salva'); save.onclick = () => { state.jamKey = inp.value.trim(); store.set('jamKey', state.jamKey); flash(state.jamKey ? 'Client ID salvato.' : 'Client ID rimosso.'); };
+  const test = el('button', 'btn', 'Verifica'); test.onclick = async () => {
+    state.jamKey = inp.value.trim(); store.set('jamKey', state.jamKey); test.textContent = 'Controllo…';
+    try { const r = await sources.jamendo(''); flash(r.length ? 'Jamendo funziona: ' + r.length + ' brani trovati.' : 'Chiave accettata ma nessun brano restituito.'); }
+    catch (e) { flash(e.message || 'Verifica non riuscita.', true); }
+    test.textContent = 'Verifica';
+  };
+  br.append(save, test); jr.append(inp, br); f.appendChild(jr);
+
+  /* riproduzione */
+  const p = sec('Riproduzione');
+  toggle(p, 'Brano successivo automatico', 'Quando un brano finisce parte il successivo in coda.', 'autoNext');
+
+  /* offline */
+  const o = sec('Offline e spazio');
+  const info = el('div', 'setrow col'); info.innerHTML = '<div><b>Download</b><span id="dlInfo">Calcolo…</span></div>'; o.appendChild(info);
+  (async () => {
+    let bytes = 0; try { (await idb.all()).forEach((r) => { bytes += r.blob?.size || 0; }); } catch {}
+    let site = '';
+    try { const e = await navigator.storage?.estimate?.(); if (e?.quota) site = ` Spazio usato dal sito: ${fmtBytes(e.usage || 0)} su ${fmtBytes(e.quota)} disponibili.`; } catch {}
+    let pers = ''; try { pers = (await navigator.storage?.persisted?.()) ? ' I download sono protetti dalla pulizia automatica.' : ' Il browser potrebbe cancellare i download se manca spazio.'; } catch {}
+    const n = $('#dlInfo'); if (n) n.textContent = `${state.downloads.length} brani scaricati (${fmtBytes(bytes)}).${site}${pers}`;
+  })();
+  action(o, 'Proteggi i download', 'Chiede al browser di non cancellarli automaticamente.', 'Proteggi', async (b) => {
+    try { const ok = await navigator.storage.persist(); flash(ok ? 'Download protetti.' : 'Il browser non ha concesso la protezione (succede se non usi spesso il sito o se l\'app non è installata).', !ok); } catch { flash('Non supportato da questo browser.', true); }
+  });
+  action(o, 'Elimina tutti i download', 'Libera spazio. I brani resteranno ascoltabili in streaming.', 'Elimina', async () => {
+    if (!state.downloads.length) return flash('Non ci sono download.');
+    if (!confirm('Eliminare tutti i ' + state.downloads.length + ' brani scaricati?')) return;
+    for (const t of state.downloads.slice()) await idb.del(t.id);
+    await refreshDownloads(); flash('Download eliminati.'); show(state.view);
+  }, true);
+
+  /* dati */
+  const d = sec('I tuoi dati', 'Preferiti e ascolti restano su questo dispositivo: usa esporta/importa per spostarli.');
+  action(d, 'Esporta preferiti', state.favs.length + ' brani nel file.', 'Esporta', () => {
+    const blob = new Blob([JSON.stringify(state.favs, null, 2)], { type: 'application/json' });
+    const a = el('a'); a.href = URL.createObjectURL(blob); a.download = 'aurora-preferiti.json'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  });
+  action(d, 'Importa preferiti', 'Da un file esportato in precedenza.', 'Importa', () => {
+    const fi = el('input'); fi.type = 'file'; fi.accept = 'application/json,.json';
+    fi.onchange = async () => {
+      try {
+        const arr = JSON.parse(await fi.files[0].text());
+        if (!Array.isArray(arr)) throw new Error();
+        let n = 0;
+        arr.forEach((t) => {
+          if (t && typeof t.id === 'string' && typeof t.title === 'string' && typeof t.url === 'string' && /^https:\/\//.test(t.url) && !state.favs.some((x) => x.id === t.id)) {
+            state.favs.push(stripTrack({ ...t, title: String(t.title).slice(0, 200), artist: String(t.artist ?? '').slice(0, 200) })); n++;
+          }
+        });
+        store.set('favs', state.favs); flash(n + ' preferiti importati.');
+      } catch { flash('File non valido.', true); }
+    };
+    fi.click();
+  });
+  action(d, 'Cancella "ascoltati di recente"', 'Svuota la lista nella Home.', 'Cancella', () => { state.recents = []; store.set('recents', []); flash('Cronologia cancellata.'); });
+  action(d, 'Cancella tutti i preferiti', 'Non si può annullare.', 'Cancella', () => {
+    if (!state.favs.length) return flash('Non hai preferiti.');
+    if (confirm('Cancellare tutti i ' + state.favs.length + ' preferiti?')) { state.favs = []; store.set('favs', []); syncMarks(); flash('Preferiti cancellati.'); }
+  }, true);
+
+  /* app */
+  const a = sec('App');
+  const inst = isStandalone() || store.get('installed', false);
+  if (inst && !deferred) {
+    a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Aurora risulta già installata su questo dispositivo.</span></div>'));
+  } else if (deferred) {
+    action(a, 'Installa Aurora', 'La installa come app, con icona propria.', 'Installa', () => doInstall());
+  } else {
+    a.appendChild(el('div', 'setrow col', '<div><b>Installazione</b><span>Il browser non ha proposto l\'installazione automatica. Cerca l\'icona di installazione a destra nella barra degli indirizzi (monitor con freccia) oppure apri il menu del browser (tre puntini o tre righe) e scegli "Installa Aurora" / "Installa pagina come app". Su iPhone: Condividi → Aggiungi alla schermata Home.</span></div>'));
+  }
+  action(a, 'Cerca aggiornamenti', 'Ricarica l\'app e prende l\'ultima versione pubblicata.', 'Aggiorna', async () => {
+    try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch {}
+    location.reload();
+  });
+  a.appendChild(el('div', 'note', 'Aurora versione ' + APP_VERSION));
+}
 
 /* ---------- player ---------- */
 let objUrl = null;
@@ -425,14 +555,15 @@ function syncMarks() {
     n.classList.toggle('playing', !!cur && id === cur.id);
     const f = n.querySelector('.fav');
     if (f) { const on = state.favs.some((x) => x.id === id); f.textContent = on ? '♥' : '♡'; f.classList.toggle('on', on); }
-    const d = n.querySelector('.dl');
+    const d = n.querySelector('.dl:not(.na)');
     if (d) { const p = state.progress.get(id); d.textContent = p != null ? p + '%' : state.dlIds.has(id) ? '✔' : '⬇'; d.classList.toggle('on', state.dlIds.has(id)); }
   });
   if (cur) {
     const fav = state.favs.some((x) => x.id === cur.id), dl = state.dlIds.has(cur.id), p = state.progress.get(cur.id);
     $('#btnFav').textContent = fav ? '♥' : '♡'; $('#btnFav').classList.toggle('on', fav);
     $('#btnDl').textContent = p != null ? p + '%' : dl ? '✔' : '⬇'; $('#btnDl').classList.toggle('on', dl);
-    $('#btnDl').hidden = cur.src === 'audius';
+    $('#btnDl').classList.toggle('na', cur.src === 'audius');
+    if (cur.src === 'audius') $('#btnDl').textContent = '⬇';
   }
   $('#btnShuffle').classList.toggle('on', state.shuffle);
 }
@@ -451,7 +582,7 @@ function setMediaSession(t) {
 /* ---------- eventi ---------- */
 audio.addEventListener('play', () => { $('#btnPlay').textContent = '⏸'; });
 audio.addEventListener('pause', () => { $('#btnPlay').textContent = '▶'; });
-audio.addEventListener('ended', () => next(true));
+audio.addEventListener('ended', () => { if (state.settings.autoNext || state.repeat === 2) next(true); });
 audio.addEventListener('error', () => { if (!audio.src) return; flash('Brano non riproducibile, passo al successivo.', true); setTimeout(() => next(false), 900); });
 audio.addEventListener('loadedmetadata', () => { $('#tDur').textContent = fmtT(audio.duration); });
 let seeking = false;
@@ -481,25 +612,26 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'ArrowLeft') prev();
 });
 
-/* impostazioni */
-const dlg = $('#dlgSettings');
-$('#btnSettings').onclick = () => { $('#jamKey').value = state.jamKey; dlg.showModal(); };
-$('#btnSaveSettings').onclick = () => {
-  state.jamKey = $('#jamKey').value.trim(); store.set('jamKey', state.jamKey);
-  setTimeout(() => state.view && show(state.view), 0);
-};
-
-/* installazione: il banner compare solo se l'app NON è già installata */
-const isStandalone = () => matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches || navigator.standalone === true;
+/* installazione */
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches || matchMedia('(display-mode: minimal-ui)').matches || navigator.standalone === true;
 let deferred = null;
+const DISMISS_MS = 7 * 24 * 3600 * 1000;
 window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault(); deferred = e;
-  if (!isStandalone() && !store.get('installed', false) && !store.get('installDismissed', false)) $('#installBar').hidden = false;
+  // il browser lancia questo evento solo se l'app NON è installata: il segnale è affidabile
+  e.preventDefault(); deferred = e; store.set('installed', false);
+  const at = store.get('installDismissedAt', 0);
+  if (!isStandalone() && Date.now() - at > DISMISS_MS) $('#installBar').hidden = false;
+  if (state.view?.type === 'settings') show(state.view);
 });
-window.addEventListener('appinstalled', () => { store.set('installed', true); $('#installBar').hidden = true; deferred = null; });
-$('#btnInstall').onclick = async () => { if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; } $('#installBar').hidden = true; };
-$('#btnInstallClose').onclick = () => { store.set('installDismissed', true); $('#installBar').hidden = true; };
+window.addEventListener('appinstalled', () => { store.set('installed', true); $('#installBar').hidden = true; deferred = null; if (state.view?.type === 'settings') show(state.view); });
+async function doInstall() {
+  if (!deferred) return false;
+  deferred.prompt(); await deferred.userChoice; deferred = null; $('#installBar').hidden = true; return true;
+}
+$('#btnInstall').onclick = doInstall;
+$('#btnInstallClose').onclick = () => { store.set('installDismissedAt', Date.now()); $('#installBar').hidden = true; };
 if (isStandalone()) store.set('installed', true);
+$('#btnSettings').onclick = () => { if (state.view?.type !== 'settings') go({ type: 'settings' }); };
 
 /* avvio */
 (async function init() {
